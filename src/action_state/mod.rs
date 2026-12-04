@@ -14,6 +14,9 @@ use bevy::reflect::Reflect;
 use core::time::Duration;
 use serde::{Deserialize, Serialize};
 
+/// Analog button values above this are considered pressed.
+const BUTTON_PRESS_THRESHOLD: f32 = 0.02;
+
 mod action_data;
 pub use action_data::*;
 
@@ -172,12 +175,15 @@ impl<A: Actionlike> ActionState<A> {
         for (action, updated_value) in updated_actions.iter() {
             match updated_value {
                 UpdatedValue::Button(ButtonValue { pressed, value }) => {
-                    if *pressed {
+                    // Decide the state once, using the same threshold as `set_button_value`.
+                    // Applying `pressed` and then re-deriving the state from `value` flipped
+                    // partially pressed analog buttons between released and just pressed every frame.
+                    if *pressed || *value > BUTTON_PRESS_THRESHOLD {
                         self.press(action);
                     } else {
                         self.release(action);
                     }
-                    self.set_button_value(action, *value);
+                    self.button_data_mut_or_default(action).value = *value;
                 }
                 UpdatedValue::Axis(value) => {
                     self.set_value(action, *value);
@@ -605,8 +611,6 @@ impl<A: Actionlike> ActionState<A> {
     #[track_caller]
     pub fn set_button_value(&mut self, action: &A, value: f32) {
         debug_assert_eq!(action.input_control_kind(), InputControlKind::Button);
-        const BUTTON_PRESS_THRESHOLD: f32 = 0.02;
-
         let button_data = self.button_data_mut_or_default(action);
         button_data.value = value;
 
@@ -1320,6 +1324,35 @@ mod tests {
 
         assert!(action_state.pressed(&TestAction::Jump));
         assert_eq!(action_state.button_value(&TestAction::Jump), 0.5);
+    }
+
+    #[test]
+    fn action_state_analog_button_just_pressed_once() {
+        let mut action_state = ActionState::<TestAction>::default();
+
+        // (value, pressed as reported by Bevy, expected just_pressed)
+        let frames = [
+            (0.0, false, false),
+            (0.5, false, true),
+            (1.0, true, false),
+            (0.5, false, false),
+            (0.0, false, false),
+        ];
+        for (value, pressed, just_pressed) in frames {
+            let mut updated_actions = UpdatedActions::<TestAction>::default();
+            updated_actions.0.insert(
+                TestAction::Jump,
+                crate::input_map::UpdatedValue::Button(ButtonValue { pressed, value }),
+            );
+            action_state.update(updated_actions);
+            assert_eq!(action_state.just_pressed(&TestAction::Jump), just_pressed);
+            assert_eq!(action_state.pressed(&TestAction::Jump), value > 0.02);
+            assert_eq!(action_state.button_value(&TestAction::Jump), value);
+            action_state.tick(
+                bevy::platform::time::Instant::now(),
+                bevy::platform::time::Instant::now(),
+            );
+        }
     }
 
     #[test]
